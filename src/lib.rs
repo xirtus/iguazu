@@ -45,8 +45,10 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 mod camera;
+mod cargo;
 mod cpu;
 pub use camera::Camera;
+pub use cargo::Cargo;
 pub use cpu::{curl_noise, step_cpu, CpuStep};
 
 const STEP_WGSL: &str = include_str!("../shaders/step.wgsl");
@@ -91,6 +93,14 @@ pub struct Rested {
     pub pos_radius: [f32; 4],
     /// rgb colour, w = the particle's slot index (as f32), usable as a seed.
     pub color_seed: [f32; 4],
+}
+
+impl Rested {
+    /// The slot the particle had while it was flying.
+    #[must_use]
+    pub fn slot(&self) -> u32 {
+        self.color_seed[3] as u32
+    }
 }
 
 /// Uneven ground as a grid of heights (metres), row-major, `width` x `depth` samples, sample
@@ -469,7 +479,9 @@ impl IguazuSystem {
     }
 
     /// Writes particles into the next ring slots (wrapping; a slot still in use is replaced).
-    pub fn emit(&mut self, queue: &wgpu::Queue, new: &[Particle]) {
+    /// Returns the slot of the first one, for [`Cargo::load`].
+    pub fn emit(&mut self, queue: &wgpu::Queue, new: &[Particle]) -> u32 {
+        let first = self.next;
         let mut rest = new;
         while !rest.is_empty() {
             let room = (self.capacity - self.next) as usize;
@@ -478,6 +490,7 @@ impl IguazuSystem {
             self.next = (self.next + n as u32) % self.capacity;
             rest = &rest[n..];
         }
+        first
     }
 
     /// Records one simulation step of `dt` seconds at time `time` (for the turbulence).
