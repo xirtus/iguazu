@@ -17,6 +17,7 @@ use crate::Rested;
 /// let landed = Rested { color_seed: [0.0, 0.0, 0.0, 7.0], ..Default::default() };
 /// assert_eq!(cargo.unload(&[landed])[0].1, 0.3);
 /// assert!(cargo.unload(&[landed]).is_empty(), "never handed out twice");
+/// assert_eq!(cargo.get(6), Some(&0.2));
 /// assert_eq!(cargo.in_flight().sum::<f64>(), 0.7);
 /// ```
 #[derive(Clone, Debug)]
@@ -43,6 +44,12 @@ impl<T> Cargo<T> {
     /// Takes the load of every particle in `rested`, paired with where it came to rest.
     pub fn unload(&mut self, rested: &[Rested]) -> Vec<(Rested, T)> {
         rested.iter().filter_map(|r| Some((*r, self.slots.get_mut(r.slot() as usize)?.take()?))).collect()
+    }
+
+    /// What the particle in `slot` carries, if it is still flying.
+    #[must_use]
+    pub fn get(&self, slot: u32) -> Option<&T> {
+        self.slots.get(slot as usize)?.as_ref()
     }
 
     /// The loads still in the air.
