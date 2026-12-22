@@ -64,6 +64,8 @@ const WORKGROUP: u32 = 64;
 /// Settings slots, so several steps recorded into one submit each keep their own settings.
 const PARAM_SLOTS: u32 = 64;
 const PARAM_STRIDE: u32 = 256;
+/// Rows of a height field that are compared and sent together.
+const HEIGHT_BAND: usize = 32;
 
 /// One particle, 48 bytes. Alive while `vel_life[3] > 0` and `pos_age[3] < vel_life[3]`.
 #[repr(C)]
@@ -465,8 +467,10 @@ impl IguazuSystem {
         })
     }
 
-    /// Sets (or replaces) the uneven ground particles collide with.
-    pub fn set_height_field(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, hf: &HeightField) -> Result<(), IguazuError> {
+    /// Sets (or replaces) the uneven ground particles collide with. For ground of the same size
+    /// as before, only the parts that changed travel to the GPU, so it is cheap to call every
+    /// frame. Returns the bytes sent.
+    pub fn set_height_field(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, hf: &HeightField) -> Result<u64, IguazuError> {
         if hf.width == 0 || hf.depth == 0 || hf.heights.len() != (hf.width * hf.depth) as usize || hf.cell <= 0.0 || hf.cell.is_nan() {
             return Err(IguazuError(format!(
                 "height field {}x{} with {} heights and cell {} is inconsistent",
@@ -476,17 +480,43 @@ impl IguazuSystem {
                 hf.cell
             )));
         }
+        let width = hf.width as usize;
         // ground that only changed its heights keeps its texture
-        let old = self.height.take().filter(|(_, h)| (h.width, h.depth) == (hf.width, hf.depth));
-        let fresh = old.is_none();
-        let tex = old.map_or_else(|| Self::height_texture(device, hf), |(t, _)| t);
-        queue.write_texture(
-            tex.as_image_copy(),
-            bytemuck::cast_slice(&hf.heights),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(hf.width * 4), rows_per_image: Some(hf.depth) },
-            wgpu::Extent3d { width: hf.width, height: hf.depth, depth_or_array_layers: 1 },
-        );
-        if fresh {
+        let (tex, known) = match self.height.take().filter(|(_, h)| (h.width, h.depth) == (hf.width, hf.depth)) {
+            Some((tex, old)) => (tex, Some(old)),
+            None => (Self::height_texture(device, hf), None),
+        };
+        let mut sent = 0;
+        for band in (0..hf.depth as usize).step_by(HEIGHT_BAND) {
+            let rows = band..(band + HEIGHT_BAND).min(hf.depth as usize);
+            let cells = rows.start * width..rows.end * width;
+            // the rows and columns between which something changed
+            let (mut x, mut z) = ((0, width), (rows.start, rows.end));
+            if let Some(old) = &known {
+                (x, z) = ((width, 0), (rows.end, rows.start));
+                for (k, (a, b)) in cells.clone().zip(old.heights[cells].iter().zip(&hf.heights[rows.start * width..])) {
+                    if a.to_bits() != b.to_bits() {
+                        x = (x.0.min(k % width), x.1.max(k % width + 1));
+                        z = (z.0.min(k / width), z.1.max(k / width + 1));
+                    }
+                }
+            }
+            if x.0 >= x.1 {
+                continue;
+            }
+            let (first, last) = (z.0 * width + x.0, (z.1 - 1) * width + x.1);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d { x: x.0 as u32, y: z.0 as u32, z: 0 },
+                    ..tex.as_image_copy()
+                },
+                bytemuck::cast_slice(&hf.heights[first..last]),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(hf.width * 4), rows_per_image: None },
+                wgpu::Extent3d { width: (x.1 - x.0) as u32, height: (z.1 - z.0) as u32, depth_or_array_layers: 1 },
+            );
+            sent += ((x.1 - x.0) * (z.1 - z.0) * 4) as u64;
+        }
+        if known.is_none() {
             self.bind = Self::make_bind(
                 device,
                 &self.layout,
@@ -500,7 +530,7 @@ impl IguazuSystem {
             );
         }
         self.height = Some((tex, hf.clone()));
-        Ok(())
+        Ok(sent)
     }
 
     /// The slot the next [`Self::emit`] starts at, for [`Cargo::room`].

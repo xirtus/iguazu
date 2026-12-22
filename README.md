@@ -27,7 +27,7 @@ Iguazu runs the whole life of a particle on the GPU. You give it a push and a gr
 
 | | |
 | --- | --- |
-| **Touches the world** | Uneven ground, cliffs, a ball, a flat floor, and water that splashes and flows |
+| **Touches the world** | Uneven ground, cliffs, a ball, a flat floor, and water that splashes and flows. When the ground changes, only the changed part travels to the GPU |
 | **Moves like air** | Turbulence that never bunches particles up or thins them out |
 | **Comes to rest** | Slow particles settle, keep their place and colour, and reach the CPU without a stall |
 | **Loses nothing** | `Cargo` remembers what each particle stands for and hands it back once, when it lands |

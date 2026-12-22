@@ -289,3 +289,36 @@ fn a_grain_shades_what_is_under_it_and_is_shaded_by_what_is_above_it() {
     assert!((top - open[0]).abs() <= 1 && (beside - open[2]).abs() <= 1, "no grain shades itself");
     assert!(below * 2 < open[1], "the lower grain is in the shadow of the upper one: {below} of {}", open[1]);
 }
+
+#[test]
+fn only_the_ground_that_changed_is_sent_and_crumbs_land_on_it() {
+    let Some((device, queue)) = gpu() else { return };
+    let (mut hf, cfg) = (ground(), resting());
+    let all = u64::from(hf.width * hf.depth * 4);
+    let mut sys = IguazuSystem::new(&device, 4_096, 4_096).expect("system");
+    assert_eq!(sys.set_height_field(&device, &queue, &hf), Ok(all));
+    assert_eq!(sys.set_height_field(&device, &queue, &hf), Ok(0), "nothing new, nothing sent");
+    // a mound of 9 x 7 cells across the seam between two bands
+    for (z, x) in (28..35).flat_map(|z| (30..39).map(move |x| (z, x))) {
+        hf.heights[z * 64 + x] += 0.08;
+    }
+    assert_eq!(sys.set_height_field(&device, &queue, &hf), Ok(9 * 7 * 4));
+    // a pit in the far corner
+    hf.heights[64 * 64 - 1] -= 0.05;
+    assert_eq!(sys.set_height_field(&device, &queue, &hf), Ok(4));
+    sys.emit(&queue, &shower(2_000));
+    for s in 0..1_200u32 {
+        let mut enc = device.create_command_encoder(&Default::default());
+        sys.step(&queue, &mut enc, &cfg, 1.0 / 120.0, s as f32 / 120.0);
+        queue.submit([enc.finish()]);
+    }
+    let rested = sys.read_rested(&device, &queue);
+    assert_eq!(rested.len(), 2_000);
+    let on_mound = |r: &&Rested| (0.0..0.2).contains(&r.pos_radius[0]) && (-0.1..0.05).contains(&r.pos_radius[2]);
+    assert!(rested.iter().filter(on_mound).count() > 3, "some land on the mound");
+    for r in &rested {
+        let [x, y, z, radius] = r.pos_radius;
+        let gap = y - radius - hf.height_at(x, z);
+        assert!(gap.abs() < 0.002, "a crumb rests {gap} m off the ground at ({x}, {z})");
+    }
+}
