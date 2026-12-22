@@ -189,6 +189,58 @@ fn fs_glow(i: VsOut) -> @location(0) vec4f {
     return vec4f(i.color * a, a);
 }
 
+// Dust and smoke: a puff that keeps growing as it ages, torn by noise and lit as a soft ball.
+@vertex
+fn vs_dust(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
+    let idx = alive[ii];
+    let p = particles[idx];
+    let t = clamp(p.pos_age.w / max(p.vel_life.w, 1e-4), 0.0, 1.0);
+    var o: VsOut;
+    let w = corner(p.pos_age.xyz, p.color_size.w * (0.35 + 1.65 * sqrt(t)), vec3f(0.0), vi);
+    o.world = w.xyz;
+    o.clip = v.view_proj * vec4f(w.xyz, 1.0);
+    o.uv = CORNERS[vi];
+    o.color = p.color_size.rgb;
+    o.seed = idx;
+    o.light = sunlight(p.pos_age.xyz, p.color_size.w);
+    o.fade = smoothstep(0.0, 0.04, t) * pow(1.0 - t, 1.6);
+    return o;
+}
+
+fn cell(p: vec3i) -> f32 {
+    return hash(u32(p.x) * 73856093u ^ u32(p.y) * 19349663u ^ u32(p.z) * 83492791u);
+}
+
+fn lumps(p: vec3f) -> f32 {
+    let i = vec3i(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(mix(cell(i), cell(i + vec3i(1, 0, 0)), u.x), mix(cell(i + vec3i(0, 1, 0)), cell(i + vec3i(1, 1, 0)), u.x), u.y);
+    let j = i + vec3i(0, 0, 1);
+    let b = mix(mix(cell(j), cell(j + vec3i(1, 0, 0)), u.x), mix(cell(j + vec3i(0, 1, 0)), cell(j + vec3i(1, 1, 0)), u.x), u.y);
+    return mix(a, b, u.z);
+}
+
+@fragment
+fn fs_dust(i: VsOut) -> @location(0) vec4f {
+    let r2 = dot(i.uv, i.uv);
+    if (r2 > 1.0) { discard; }
+    let turn = hash(i.seed) * 6.283;
+    let q = vec3f(i.uv.x * cos(turn) - i.uv.y * sin(turn), i.uv.x * sin(turn) + i.uv.y * cos(turn), hash(i.seed * 3u) * 40.0);
+    let n = 0.55 * lumps(q * 2.2) + 0.3 * lumps(q * 4.7 + 7.0) + 0.15 * lumps(q * 10.3 + 3.0);
+    let body = smoothstep(0.12, 0.75, (1.0 - r2) * (0.35 + 1.1 * n));
+    let a = body * i.fade * v.sun_color.w;
+    let z = sqrt(max(1.0 - r2, 0.0));
+    let fwd = cross(v.cam_right.xyz, v.cam_up.xyz);
+    let bump = (n - 0.5) * 1.4;
+    let nor = normalize(v.cam_right.xyz * (i.uv.x + bump) + v.cam_up.xyz * (i.uv.y + bump) + fwd * (z + 0.2));
+    // puffs deep in the cloud get less sun; which ones is left to chance
+    let deep = 0.25 + 0.75 * hash(i.seed * 11u);
+    let lit = deep * smoothstep(-0.35, 0.95, dot(nor, normalize(v.sun_dir.xyz)));
+    let hemi = mix(v.ground_color.rgb, v.sky_color.rgb, nor.y * 0.5 + 0.5);
+    return vec4f(i.color * (v.sun_color.rgb * lit * i.light * 0.42 + hemi * 0.6) * a, a);
+}
+
 // One rainbow band: `deg` from the point opposite the sun, peak at `at`, width `w`.
 fn band(deg: f32, at: f32, w: f32) -> f32 {
     let x = (deg - at) / w;
