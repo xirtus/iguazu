@@ -146,6 +146,33 @@ fn gpu_resting_list_keeps_every_crumb() {
 }
 
 #[test]
+fn the_resting_list_travels_to_the_cpu_without_waiting_and_loses_nobody() {
+    let Some((device, queue)) = gpu() else { return };
+    // a list far too short for everyone at once
+    let mut sys = IguazuSystem::new(&device, 4_096, 128).unwrap();
+    sys.set_height_field(&device, &queue, &ground()).unwrap();
+    let first = sys.emit(&queue, &shower(3_000));
+    let mut cargo = Cargo::new(4_096);
+    assert!(cargo.load(first, 0..3_000u32).is_empty());
+    let mut landed = Vec::new();
+    for frame in 0..6_000u32 {
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        for k in 0..4 {
+            sys.step(&queue, &mut enc, &resting(), 1.0 / 120.0, (frame * 4 + k) as f32 / 120.0);
+        }
+        sys.collect_rested(&device, &mut enc);
+        queue.submit([enc.finish()]);
+        landed.extend(cargo.unload(&sys.arrived(&device)).into_iter().map(|(_, id)| id));
+        if landed.len() == 3_000 {
+            break;
+        }
+    }
+    assert_eq!(cargo.in_flight().count(), 0);
+    landed.sort_unstable();
+    assert!(landed.into_iter().eq(0..3_000), "every crumb arrives exactly once");
+}
+
+#[test]
 fn bad_input_is_refused() {
     let Some((device, queue)) = gpu() else { return };
     assert!(IguazuSystem::new(&device, 0, 1).is_err());

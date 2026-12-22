@@ -17,6 +17,7 @@ use crate::Rested;
 /// let landed = Rested { color_seed: [0.0, 0.0, 0.0, 7.0], ..Default::default() };
 /// assert_eq!(cargo.unload(&[landed])[0].1, 0.3);
 /// assert!(cargo.unload(&[landed]).is_empty(), "never handed out twice");
+/// assert_eq!((cargo.room(6), cargo.room(7), cargo.room(1)), (0, 1, 5));
 /// assert_eq!(cargo.get(6), Some(&0.2));
 /// assert_eq!(cargo.in_flight().sum::<f64>(), 0.7);
 /// ```
@@ -44,6 +45,14 @@ impl<T> Cargo<T> {
     /// Takes the load of every particle in `rested`, paired with where it came to rest.
     pub fn unload(&mut self, rested: &[Rested]) -> Vec<(Rested, T)> {
         rested.iter().filter_map(|r| Some((*r, self.slots.get_mut(r.slot() as usize)?.take()?))).collect()
+    }
+
+    /// How many slots from `first` on (wrapping) are empty in a row. Emitting at most this many
+    /// replaces nobody.
+    #[must_use]
+    pub fn room(&self, first: u32) -> usize {
+        let n = self.slots.len();
+        (0..n).take_while(|i| self.slots[(first as usize + i) % n].is_none()).count()
     }
 
     /// What the particle in `slot` carries, if it is still flying.

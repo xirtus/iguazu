@@ -29,7 +29,7 @@ Iguazu runs the whole life of a particle on the GPU. You give it a push and a gr
 | --- | --- |
 | **Touches the world** | Uneven ground, cliffs, a ball, a flat floor, and water that splashes and flows |
 | **Moves like air** | Turbulence that never bunches particles up or thins them out |
-| **Comes to rest** | Slow particles settle, keep their place and colour, and can be read back |
+| **Comes to rest** | Slow particles settle, keep their place and colour, and reach the CPU without a stall |
 | **Loses nothing** | `Cargo` remembers what each particle stands for and hands it back once, when it lands |
 | **Three looks** | `Lit` for crumbs and gravel, `Glow` for sparks and embers, `Spray` for sunlit water |
 | **Real rainbow** | Main bow, faint second bow and the brighter sky inside, placed by the sun |

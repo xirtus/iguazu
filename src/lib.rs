@@ -39,7 +39,10 @@
 //! # Ok(()) }
 //! ```
 
+use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -271,6 +274,12 @@ fn read_buffer(device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Buffer, o
     view.to_vec()
 }
 
+/// Copies of the resting list that may be under way at once.
+const MAX_MAIL: usize = 3;
+const TRAVELLING: u8 = 0;
+const DELIVERED: u8 = 1;
+const LOST: u8 = 2;
+
 /// Particles living on the GPU.
 pub struct IguazuSystem {
     capacity: u32,
@@ -286,6 +295,9 @@ pub struct IguazuSystem {
     params: wgpu::Buffer,
     param_slot: u32,
     height: Option<(wgpu::Texture, HeightField)>,
+    /// Copies of the resting list on their way to the CPU, oldest first.
+    mail: VecDeque<(wgpu::Buffer, Arc<AtomicU8>)>,
+    envelopes: Vec<wgpu::Buffer>,
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
@@ -391,6 +403,8 @@ impl IguazuSystem {
             params,
             param_slot: 0,
             height: None,
+            mail: VecDeque::new(),
+            envelopes: Vec::new(),
             layout,
             bind,
             pipeline,
@@ -456,26 +470,37 @@ impl IguazuSystem {
                 hf.cell
             )));
         }
-        let tex = Self::height_texture(device, hf);
+        // ground that only changed its heights keeps its texture
+        let old = self.height.take().filter(|(_, h)| (h.width, h.depth) == (hf.width, hf.depth));
+        let fresh = old.is_none();
+        let tex = old.map_or_else(|| Self::height_texture(device, hf), |(t, _)| t);
         queue.write_texture(
             tex.as_image_copy(),
             bytemuck::cast_slice(&hf.heights),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(hf.width * 4), rows_per_image: Some(hf.depth) },
             wgpu::Extent3d { width: hf.width, height: hf.depth, depth_or_array_layers: 1 },
         );
-        self.bind = Self::make_bind(
-            device,
-            &self.layout,
-            &self.params,
-            &self.particles,
-            &self.alive,
-            &self.args,
-            &self.rested,
-            &self.rested_count,
-            &tex,
-        );
+        if fresh {
+            self.bind = Self::make_bind(
+                device,
+                &self.layout,
+                &self.params,
+                &self.particles,
+                &self.alive,
+                &self.args,
+                &self.rested,
+                &self.rested_count,
+                &tex,
+            );
+        }
         self.height = Some((tex, hf.clone()));
         Ok(())
+    }
+
+    /// The slot the next [`Self::emit`] starts at, for [`Cargo::room`].
+    #[must_use]
+    pub fn next_slot(&self) -> u32 {
+        self.next
     }
 
     /// Writes particles into the next ring slots (wrapping; a slot still in use is replaced).
@@ -529,6 +554,62 @@ impl IguazuSystem {
     /// Empties the resting list (e.g. after turning it into scenery).
     pub fn clear_rested(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.rested_count, 0, None);
+    }
+
+    /// Records sending the resting list to the CPU and emptying it, without waiting for either.
+    /// Call it once a frame after the steps, submit the encoder, and fetch what has arrived with
+    /// [`Self::arrived`], usually one to three frames later.
+    ///
+    /// Nothing is dropped. While too many copies are under way this does nothing and the list
+    /// keeps filling, and a particle that finds the list full stays a moving particle until there
+    /// is room. The whole list is copied each time, so keep `rest_capacity` near the number that
+    /// can land in a few frames.
+    pub fn collect_rested(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        if self.mail.len() >= MAX_MAIL {
+            return;
+        }
+        let size = 16 + u64::from(self.rest_capacity) * 32;
+        let envelope = self.envelopes.pop().unwrap_or_else(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("iguazu_mail"),
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        encoder.copy_buffer_to_buffer(&self.rested_count, 0, &envelope, 0, 4);
+        encoder.copy_buffer_to_buffer(&self.rested, 0, &envelope, 16, size - 16);
+        self.clear_rested(encoder);
+        let state = Arc::new(AtomicU8::new(TRAVELLING));
+        let done = Arc::clone(&state);
+        encoder.map_buffer_on_submit(&envelope, wgpu::MapMode::Read, .., move |r| {
+            done.store(if r.is_ok() { DELIVERED } else { LOST }, Ordering::Release);
+        });
+        self.mail.push_back((envelope, state));
+    }
+
+    /// Particles that came to rest and have reached the CPU since the last call, oldest first.
+    /// Never blocks.
+    pub fn arrived(&mut self, device: &wgpu::Device) -> Vec<Rested> {
+        let _ = device.poll(wgpu::PollType::Poll);
+        let mut out = Vec::new();
+        while let Some((_, state)) = self.mail.front() {
+            let state = state.load(Ordering::Acquire);
+            if state == TRAVELLING {
+                break;
+            }
+            let Some((envelope, _)) = self.mail.pop_front() else { break };
+            if state == LOST {
+                continue; // the device is gone, and every particle with it
+            }
+            if let Ok(view) = envelope.slice(..).get_mapped_range() {
+                let n = bytemuck::pod_read_unaligned::<u32>(&view[..4]).min(self.rest_capacity) as usize;
+                out.extend(bytemuck::pod_collect_to_vec::<u8, Rested>(&view[16..16 + n * 32]));
+            }
+            envelope.unmap();
+            self.envelopes.push(envelope);
+        }
+        out
     }
 
     /// Number of particles drawn by the last step (blocks).
