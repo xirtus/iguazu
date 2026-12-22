@@ -18,6 +18,8 @@
 //!   shades each as a small lumpy sphere (crumbs, droplets, gravel), `Glow` as a soft additive
 //!   disc (sparks, embers), `Spray` as sunlit water droplets with an optional, physically placed
 //!   rainbow. Moving particles can stretch along their path as motion blur.
+//! * **Shadows.** [`SunCaster`] draws the particles into a sun shadow map of yours, and
+//!   [`IguazuRenderer::set_sun_map`] lets the particles be shaded by it.
 //! * **CPU reference.** [`step_cpu`] runs the same step on the CPU for tests and tools.
 //!
 //! Particle layout: 48 bytes ([`Particle`]), 100,000 particles = 4.8 MB.
@@ -50,9 +52,11 @@ use wgpu::util::DeviceExt;
 mod camera;
 mod cargo;
 mod cpu;
+mod sun;
 pub use camera::Camera;
 pub use cargo::Cargo;
 pub use cpu::{curl_noise, step_cpu, CpuStep};
+pub use sun::{SunCaster, SunMap};
 
 const STEP_WGSL: &str = include_str!("../shaders/step.wgsl");
 const DRAW_WGSL: &str = include_str!("../shaders/draw.wgsl");
@@ -210,6 +214,8 @@ struct GpuView {
     sky_color: [f32; 4],
     ground_color: [f32; 4],
     eye: [f32; 4],
+    sun_vp: [[f32; 4]; 4],
+    sun_map: [f32; 4],
 }
 
 /// Why something could not be built.
@@ -689,6 +695,8 @@ impl Default for DrawSettings {
 /// Draws an [`IguazuSystem`]'s live and resting particles.
 pub struct IguazuRenderer {
     view: wgpu::Buffer,
+    layout: wgpu::BindGroupLayout,
+    sun_vp: Option<[[f32; 4]; 4]>,
     bind: wgpu::BindGroup,
     live: wgpu::RenderPipeline,
     rested: wgpu::RenderPipeline,
@@ -717,6 +725,22 @@ impl IguazuRenderer {
                 storage(1, true, wgpu::ShaderStages::VERTEX),
                 storage(2, true, wgpu::ShaderStages::VERTEX),
                 storage(3, true, wgpu::ShaderStages::VERTEX),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         });
         let view = device.create_buffer(&wgpu::BufferDescriptor {
@@ -725,16 +749,7 @@ impl IguazuRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("iguazu_draw_bind"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: view.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: system.particles.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: system.alive.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: system.rested.as_entire_binding() },
-            ],
-        });
+        let bind = sun::bind(device, &layout, &view, system, None);
         let (live, rested, shadow) = checked(device, "iguazu draw shader", || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("iguazu_draw"),
@@ -792,7 +807,15 @@ impl IguazuRenderer {
                 make("vs_shadow", "fs_shadow", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false),
             )
         })?;
-        Ok(Self { view, bind, live, rested, shadow })
+        Ok(Self { view, layout, sun_vp: None, bind, live, rested, shadow })
+    }
+
+    /// Lets the sun's shadow map shade the particles from the next [`Self::prepare`] on, or stops
+    /// it with `None`. Call it again when the map moves. The light is looked up once per particle,
+    /// for the looks `Lit` and `Spray`.
+    pub fn set_sun_map(&mut self, device: &wgpu::Device, system: &IguazuSystem, map: Option<SunMap<'_>>) {
+        self.sun_vp = map.map(|m| m.view_proj);
+        self.bind = sun::bind(device, &self.layout, &self.view, system, map.map(|m| m.depth));
     }
 
     /// Writes this frame's camera and light. Call before the render pass.
@@ -806,6 +829,8 @@ impl IguazuRenderer {
             sky_color: [s.sky_color[0], s.sky_color[1], s.sky_color[2], 0.0],
             ground_color: [s.ground_color[0], s.ground_color[1], s.ground_color[2], 0.0],
             eye: [camera.eye[0], camera.eye[1], camera.eye[2], s.rainbow.max(0.0)],
+            sun_vp: self.sun_vp.unwrap_or_default(),
+            sun_map: [f32::from(u8::from(self.sun_vp.is_some())), 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&v));
     }

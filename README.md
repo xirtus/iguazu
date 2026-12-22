@@ -31,9 +31,27 @@ Iguazu runs the whole life of a particle on the GPU. You give it a push and a gr
 | **Moves like air** | Turbulence that never bunches particles up or thins them out |
 | **Comes to rest** | Slow particles settle, keep their place and colour, and reach the CPU without a stall |
 | **Loses nothing** | `Cargo` remembers what each particle stands for and hands it back once, when it lands |
+| **Casts shadows** | Flying and landed particles darken the ground below them, and trees and rocks shade them |
 | **Three looks** | `Lit` for crumbs and gravel, `Glow` for sparks and embers, `Spray` for sunlit water |
 | **Real rainbow** | Main bow, faint second bow and the brighter sky inside, placed by the sun |
 | **Lean** | One compute pass per step, 48 bytes per particle, no mesh or texture files |
+
+## Part of the world, not pasted on top
+
+<p align="center"><img src="docs/media/soil.webp" alt="Soil flies from a hole to a heap in a sunlit bed of clover, spadeful by spadeful, and its shadow travels over the leaves" width="100%"></p>
+
+Each spadeful of soil here is about 6,300 particles, thrown through a forest drawn by [Tessera](https://github.com/xirtus/tessera). Look at the clover under the flying soil: its shadow travels with it. The crumbs also darken where a tree stands between them and the sun, and they stay on the heap where they land.
+
+It works with the shadow map you already have, from any renderer. The particles draw themselves into it, then read it back, once per particle.
+
+```rust
+caster.prepare(&queue, sun_view_proj, &settings);                       // into your sun's shadow map
+caster.draw(&soil, &mut shadow_pass);
+
+look.set_sun_map(&device, &soil, Some(SunMap { depth: &sun_map, view_proj: sun_view_proj }));
+```
+
+You can run this scene from the Tessera repository, with `--dig 4`.
 
 ## Try it
 
@@ -81,6 +99,7 @@ Every physics rule also exists as plain Rust code, and the tests run both and co
 - **The GPU agrees with the CPU.** After 40 steps of flight, bounces and splashes, 99% of 5,000 particles are within 0.1 mm.
 - **Nothing gets lost.** All 3,000 crumbs in the GPU test come to rest exactly once, within 2 mm of the ground.
 - **Cliffs are cliffs.** A particle that hits a rock face is pushed out sideways instead of jumping to the top.
+- **Shadows have the right size and place.** One test holds three balls in the sun. Their shadows cover the area they should, the ball underneath another one goes dark, and no ball shades itself.
 
 **Speed so far:** the 770,000-particle waterfall takes about 27 ms per simulation step on a 4-core 2.1 GHz cloud processor *with no graphics card at all*, where the CPU does the GPU's job. Numbers from real graphics cards will appear here once we have measured them.
 
@@ -92,7 +111,7 @@ Every physics rule also exists as plain Rust code, and the tests run both and co
 
 ## Where it comes from
 
-Iguazu is the particle system of [Foreplay](https://github.com/xirtus/foreplay), a game engine written in Rust. It pairs with [Tessera](https://github.com/xirtus/tessera), which draws the ground that Iguazu's particles land on. The next step is joining the two, so that settled matter becomes ground again.
+Iguazu is the particle system of [Foreplay](https://github.com/xirtus/foreplay), a game engine written in Rust. It pairs with [Tessera](https://github.com/xirtus/tessera), which draws the ground that Iguazu's particles land on. In Foreplay, soil that lands already becomes ground again.
 
 It is named after the [Iguazu Falls](https://en.wikipedia.org/wiki/Iguazu_Falls) between Argentina and Brazil.
 

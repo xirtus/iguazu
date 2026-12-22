@@ -14,12 +14,16 @@ struct View {
     sky_color: vec4f,
     ground_color: vec4f,
     eye: vec4f,             // xyz camera, w = rainbow strength
+    sun_vp: mat4x4f,        // world to the sun's shadow map
+    sun_map: vec4f,         // x = 1 if there is one
 };
 
 @group(0) @binding(0) var<uniform> v: View;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> alive: array<u32>;
 @group(0) @binding(3) var<storage, read> rested: array<vec4f>;   // pos_radius, color_seed pairs
+@group(0) @binding(4) var sun_depth: texture_depth_2d;
+@group(0) @binding(5) var sun_cmp: sampler_comparison;
 
 struct VsOut {
     @builtin(position) clip: vec4f,
@@ -28,6 +32,7 @@ struct VsOut {
     @location(2) @interpolate(flat) seed: u32,
     @location(3) fade: f32,
     @location(4) world: vec3f,
+    @location(5) @interpolate(flat) light: f32,         // share of the sun that reaches it
 };
 
 const CORNERS = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
@@ -47,6 +52,22 @@ fn corner(center: vec3f, radius: f32, vel: vec3f, vi: u32) -> vec4f {
     return vec4f(center + v.cam_right.xyz * o.x + v.cam_up.xyz * o.y, r / half);
 }
 
+// Share of the sun that reaches a particle: one look at the shadow map for all of it, from its
+// sunny side, so that it never shades itself.
+fn sunlight(center: vec3f, radius: f32) -> f32 {
+    if (v.sun_map.x == 0.0) { return 1.0; }
+    let q = v.sun_vp * vec4f(center + normalize(v.sun_dir.xyz) * radius * v.cam_right.w * 1.5, 1.0);
+    if (max(abs(q.x), abs(q.y)) >= 1.0 || q.z >= 1.0) { return 1.0; }
+    let uv = q.xy * vec2f(0.5, -0.5) + 0.5;
+    let t = 1.5 / vec2f(textureDimensions(sun_depth));
+    var lit = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let o = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
+        lit += 0.25 * textureSampleCompareLevel(sun_depth, sun_cmp, uv + o * t, q.z);
+    }
+    return lit;
+}
+
 @vertex
 fn vs_live(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
     let idx = alive[ii];
@@ -60,6 +81,7 @@ fn vs_live(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     o.seed = idx;
     let t = p.pos_age.w / max(p.vel_life.w, 1e-4);
     o.fade = (1.0 - smoothstep(0.6, 1.0, t)) * w.w;
+    o.light = sunlight(p.pos_age.xyz, p.color_size.w);
     return o;
 }
 
@@ -83,13 +105,14 @@ fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     o.color = vec3f(0.0);
     o.seed = 0u;
     o.fade = 1.0;
+    o.light = sunlight(pr.xyz, pr.w);       // no sun, no shadow
     return o;
 }
 
 @fragment
 fn fs_shadow(i: VsOut) -> @location(0) vec4f {
     let a = 1.0 - smoothstep(0.25, 1.0, length(i.uv));
-    return vec4f(0.0, 0.0, 0.0, a * 0.72);
+    return vec4f(0.0, 0.0, 0.0, a * 0.72 * i.light);
 }
 
 @vertex
@@ -104,7 +127,27 @@ fn vs_rested(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     o.color = cs.rgb;
     o.seed = u32(cs.w);
     o.fade = 1.0;
+    o.light = sunlight(pr.xyz, pr.w);
     return o;
+}
+
+// The same particles as the sun sees them, for its shadow map. `v` then holds the sun's view.
+struct Cast { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) seed: u32 };
+
+@vertex
+fn vs_cast_live(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Cast {
+    let p = particles[alive[ii]];
+    return Cast(v.view_proj * vec4f(corner(p.pos_age.xyz, p.color_size.w, vec3f(0.0), vi).xyz, 1.0), CORNERS[vi], alive[ii]);
+}
+@vertex
+fn vs_cast_rested(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Cast {
+    let pr = rested[ii * 2u];
+    return Cast(v.view_proj * vec4f(corner(pr.xyz, pr.w, vec3f(0.0), vi).xyz, 1.0), CORNERS[vi], u32(rested[ii * 2u + 1u].w));
+}
+@fragment
+fn fs_cast(i: Cast) {
+    let edge = outline(i.uv, i.seed);
+    if (dot(i.uv, i.uv) > edge * edge) { discard; }
 }
 
 fn hash(x: u32) -> f32 {
@@ -113,25 +156,28 @@ fn hash(x: u32) -> f32 {
     return f32((h >> 22u) ^ h) / 4294967295.0;
 }
 
+// Lumpy outline: radius wobbles with angle, differently per particle.
+fn outline(uv: vec2f, seed: u32) -> f32 {
+    let ang = atan2(uv.y, uv.x);
+    let s0 = hash(seed) * 6.283;
+    return 1.0 - v.cam_up.w * (0.18 + 0.12 * sin(3.0 * ang + s0) + 0.08 * sin(5.0 * ang + 2.0 * s0));
+}
+
 @fragment
 fn fs_lit(i: VsOut) -> @location(0) vec4f {
-    // Lumpy outline: radius wobbles with angle, differently per particle.
-    let ang = atan2(i.uv.y, i.uv.x);
-    let lump = v.cam_up.w;
-    let s0 = hash(i.seed) * 6.283;
-    let edge = 1.0 - lump * (0.18 + 0.12 * sin(3.0 * ang + s0) + 0.08 * sin(5.0 * ang + 2.0 * s0));
+    let edge = outline(i.uv, i.seed);
     let r2 = dot(i.uv, i.uv);
     if (r2 > edge * edge) { discard; }
     let uv = i.uv / edge;
     let z = sqrt(max(1.0 - dot(uv, uv), 0.0));
     // Sphere normal in camera space -> world space.
-    let fwd = cross(v.cam_up.xyz, v.cam_right.xyz);
+    let fwd = cross(v.cam_right.xyz, v.cam_up.xyz);    // towards the camera
     let n = normalize(v.cam_right.xyz * uv.x + v.cam_up.xyz * uv.y + fwd * z);
     let l = normalize(v.sun_dir.xyz);
     let diff = max(dot(n, l), 0.0);
     let hemi = mix(v.ground_color.rgb, v.sky_color.rgb, n.y * 0.5 + 0.5);
     let grain = 0.85 + 0.3 * hash(i.seed * 7u + u32((uv.x + 2.0) * 9.0) * 13u + u32((uv.y + 2.0) * 9.0));
-    let rgb = i.color * grain * (v.sun_color.rgb * diff + hemi * (0.55 + 0.45 * z));
+    let rgb = i.color * grain * (v.sun_color.rgb * diff * i.light + hemi * (0.55 + 0.45 * z));
     return vec4f(rgb, 1.0);
 }
 
@@ -160,14 +206,14 @@ fn fs_spray(i: VsOut) -> @location(0) vec4f {
     let g = 0.6;
     let c = dot(ray, l);
     let forward = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5);
-    var rgb = i.color * (v.sun_color.rgb * (0.55 + 0.45 * forward) + v.sky_color.rgb);
+    var rgb = i.color * (v.sun_color.rgb * i.light * (0.55 + 0.45 * forward) + v.sky_color.rgb);
     if (v.eye.w > 0.0) {
         // Primary bow at 40.6 (violet) to 42.4 (red) degrees, faint reversed one at 50 to 53.
         let deg = degrees(acos(clamp(-c, -1.0, 1.0)));
         let bow = vec3f(band(deg, 42.2, 0.75), band(deg, 41.4, 0.7), band(deg, 40.6, 0.75))
                 + 0.35 * vec3f(band(deg, 50.6, 1.0), band(deg, 51.6, 1.0), band(deg, 52.8, 1.1))
                 + vec3f(0.06) * (1.0 - smoothstep(39.0, 41.5, deg));
-        rgb = rgb + bow * v.sun_color.rgb * v.eye.w;
+        rgb = rgb + bow * v.sun_color.rgb * v.eye.w * i.light;
     }
     return vec4f(rgb * a, a);
 }
