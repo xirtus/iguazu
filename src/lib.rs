@@ -687,6 +687,9 @@ pub enum Look {
     /// Soft puffs that grow as they age (dust, smoke). It starts at a third of the particle's
     /// radius and ends at twice that radius.
     Dust,
+    /// Tongues of fire that stand upright, tear and cool as they age. The particle's colour is the
+    /// brightness of its core.
+    Flame,
 }
 
 /// Light and size settings for [`IguazuRenderer`].
@@ -702,7 +705,7 @@ pub struct DrawSettings {
     pub lumpiness: f32,
     /// Motion blur: moving particles stretch along their path by this many seconds of travel.
     pub stretch: f32,
-    /// Opacity of one particle at its centre (Glow, Spray and Dust).
+    /// Opacity of one particle at its centre (Glow, Spray, Dust and Flame).
     pub opacity: f32,
     /// Rainbow strength (Spray only; 0 = off, 1 = natural). It stands where a real one would:
     /// 42 degrees around the point opposite the sun, so keep the sun behind the camera.
@@ -793,7 +796,11 @@ impl IguazuRenderer {
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
-            let vs = if look == Look::Dust { "vs_dust" } else { "vs_live" };
+            let vs = match look {
+                Look::Dust => "vs_dust",
+                Look::Flame => "vs_flame",
+                _ => "vs_live",
+            };
             let (fs, blend, write) = match look {
                 Look::Lit => ("fs_lit", None, true),
                 Look::Glow => (
@@ -804,6 +811,7 @@ impl IguazuRenderer {
                     }),
                     false,
                 ),
+                Look::Flame => ("fs_flame", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false),
                 Look::Dust => ("fs_dust", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false),
                 Look::Spray => ("fs_spray", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false),
             };

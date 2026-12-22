@@ -241,6 +241,47 @@ fn fs_dust(i: VsOut) -> @location(0) vec4f {
     return vec4f(i.color * (v.sun_color.rgb * lit * i.light * 0.42 + hemi * 0.6) * a, a);
 }
 
+// Fire: a tongue that swells, tears from the top and cools from yellow to dark red. `aux` data
+// travels in `light` (age 0..1).
+@vertex
+fn vs_flame(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
+    let idx = alive[ii];
+    let p = particles[idx];
+    let t = clamp(p.pos_age.w / max(p.vel_life.w, 1e-4), 0.0, 1.0);
+    var o: VsOut;
+    let c = CORNERS[vi];
+    let r = p.color_size.w * v.cam_right.w * (0.45 + 1.1 * sqrt(t));
+    // upright, leaning with its motion
+    let lean = p.vel_life.xyz * 0.12;
+    let world = p.pos_age.xyz + v.cam_right.xyz * (c.x * r) + (vec3f(0.0, 1.0, 0.0) * r * 1.9 + lean * r) * (c.y + 0.6);
+    o.world = world;
+    // in front of what burns, so walls do not cut it in half
+    o.clip = v.view_proj * vec4f(world + normalize(v.eye.xyz - world) * r, 1.0);
+    o.uv = c;
+    o.color = p.color_size.rgb;
+    o.seed = idx;
+    o.light = t;
+    o.fade = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.55, 1.0, t));
+    return o;
+}
+
+@fragment
+fn fs_flame(i: VsOut) -> @location(0) vec4f {
+    let t = i.light;
+    let h = i.uv.y * 0.5 + 0.5;
+    let q = vec3f(i.uv.x * 1.6, i.uv.y * 1.5 - t * 3.2, hash(i.seed) * 60.0 + t * 1.5);
+    let n = 0.6 * lumps(q * 1.7) + 0.4 * lumps(q * 4.1 + 5.0);
+    // wide at the foot, licked thin towards the tip
+    let x = i.uv.x + (n - 0.5) * 0.7 * h;
+    let body = 1.0 - (x * x) / max(1.5 * (1.0 - h) * (0.12 + h) * (0.55 + 0.45 * n), 0.004);
+    let a = smoothstep(0.0, 0.8, body - (1.0 - n) * (0.35 + 0.9 * t) * (0.4 + h)) * smoothstep(0.0, 0.3, h) * i.fade * v.sun_color.w;
+    if (a <= 0.002) { discard; }
+    let core = clamp(a * 1.3 - 0.35 * h - 0.4 * t, 0.0, 1.0);
+    let rgb = i.color * mix(vec3f(0.50, 0.075, 0.006), vec3f(1.35, 0.56, 0.10), core * core);
+    // a little of what is behind it is lost in the soot
+    return vec4f(rgb * a, a * 0.55);
+}
+
 // One rainbow band: `deg` from the point opposite the sun, peak at `at`, width `w`.
 fn band(deg: f32, at: f32, w: f32) -> f32 {
     let x = (deg - at) / w;
