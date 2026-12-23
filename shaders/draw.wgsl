@@ -16,6 +16,7 @@ struct View {
     eye: vec4f,             // xyz camera, w = rainbow strength
     sun_vp: mat4x4f,        // world to the sun's shadow map
     sun_map: vec4f,         // x = 1 if there is one
+    soft: vec4f,            // x = 1 with a scene depth, y/z: distance = z / (d + y), w = fade (m)
 };
 
 @group(0) @binding(0) var<uniform> v: View;
@@ -24,6 +25,16 @@ struct View {
 @group(0) @binding(3) var<storage, read> rested: array<vec4f>;   // pos_radius, color_seed pairs
 @group(0) @binding(4) var sun_depth: texture_depth_2d;
 @group(0) @binding(5) var sun_cmp: sampler_comparison;
+@group(0) @binding(6) var scene_depth: texture_depth_2d;
+
+// Soft particles: 0 where the quad touches the scene behind it, 1 a `soft.w` metres in front.
+fn soft_fade(frag: vec4f) -> f32 {
+    if (v.soft.x == 0.0) { return 1.0; }
+    let d = textureLoad(scene_depth, vec2i(frag.xy), 0);
+    let scene = v.soft.z / max(d + v.soft.y, 1e-9);
+    let me = v.soft.z / max(frag.z + v.soft.y, 1e-9);
+    return clamp((scene - me) / v.soft.w, 0.0, 1.0);
+}
 
 struct VsOut {
     @builtin(position) clip: vec4f,
@@ -185,7 +196,7 @@ fn fs_lit(i: VsOut) -> @location(0) vec4f {
 fn fs_glow(i: VsOut) -> @location(0) vec4f {
     let r2 = dot(i.uv, i.uv);
     if (r2 > 1.0) { discard; }
-    let a = (1.0 - r2) * (1.0 - r2) * i.fade * v.sun_color.w;
+    let a = (1.0 - r2) * (1.0 - r2) * i.fade * v.sun_color.w * soft_fade(i.clip);
     return vec4f(i.color * a, a);
 }
 
@@ -229,7 +240,7 @@ fn fs_dust(i: VsOut) -> @location(0) vec4f {
     let q = vec3f(i.uv.x * cos(turn) - i.uv.y * sin(turn), i.uv.x * sin(turn) + i.uv.y * cos(turn), hash(i.seed * 3u) * 40.0);
     let n = 0.55 * lumps(q * 2.2) + 0.3 * lumps(q * 4.7 + 7.0) + 0.15 * lumps(q * 10.3 + 3.0);
     let body = smoothstep(0.12, 0.75, (1.0 - r2) * (0.35 + 1.1 * n));
-    let a = body * i.fade * v.sun_color.w;
+    let a = body * i.fade * v.sun_color.w * soft_fade(i.clip);
     let z = sqrt(max(1.0 - r2, 0.0));
     let fwd = cross(v.cam_right.xyz, v.cam_up.xyz);
     let bump = (n - 0.5) * 1.4;
@@ -292,7 +303,7 @@ fn band(deg: f32, at: f32, w: f32) -> f32 {
 fn fs_spray(i: VsOut) -> @location(0) vec4f {
     let r2 = dot(i.uv, i.uv);
     if (r2 > 1.0) { discard; }
-    let a = (1.0 - r2) * (1.0 - r2) * i.fade * v.sun_color.w;
+    let a = (1.0 - r2) * (1.0 - r2) * i.fade * v.sun_color.w * soft_fade(i.clip);
     let l = normalize(v.sun_dir.xyz);
     let ray = normalize(i.world - v.eye.xyz);
     // Droplets throw most light forward: bright rims when looking towards the sun.
