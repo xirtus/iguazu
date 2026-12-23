@@ -322,3 +322,72 @@ fn only_the_ground_that_changed_is_sent_and_crumbs_land_on_it() {
         assert!(gap.abs() < 0.002, "a crumb rests {gap} m off the ground at ({x}, {z})");
     }
 }
+
+#[test]
+fn particles_draw_into_a_pass_with_reversed_depth() {
+    let Some((device, queue)) = gpu() else { return };
+    const N: u32 = 64;
+    let target = |format| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: N, height: N, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let mut sys = IguazuSystem::new(&device, 16, 1).expect("system");
+    sys.emit(&queue, &[Particle::new([0.0, 1.0, 0.0], [0.0; 3], 60.0, [0.9, 0.9, 0.9], 0.3)]);
+    let mut enc = device.create_command_encoder(&Default::default());
+    sys.step(&queue, &mut enc, &IguazuConfig { gravity: [0.0; 3], drag: 0.0, ..IguazuConfig::default() }, 0.0, 0.0);
+    queue.submit([enc.finish()]);
+    let normal = Camera::look_at([0.0, 1.0, 3.0], [0.0, 1.0, 0.0], 60f32.to_radians(), 1.0, 0.1, 10.0);
+    // the same camera with reversed depth: z' = w - z, so near is 1 and far is 0
+    let mut reversed = normal;
+    for c in &mut reversed.view_proj {
+        c[2] = c[3] - c[2];
+    }
+    // the middle pixel after drawing with `order` into depth cleared to `clear`
+    let centre = |order: DepthOrder, cam: &Camera, clear: f32| -> u8 {
+        let look = IguazuRenderer::with_depth(&device, &sys, Look::Lit, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Depth32Float, order).expect("renderer");
+        look.prepare(&queue, cam, &DrawSettings::default());
+        let (color, depth) = (target(wgpu::TextureFormat::Rgba8Unorm), target(wgpu::TextureFormat::Depth32Float));
+        let (cv, dv) = (color.create_view(&Default::default()), depth.create_view(&Default::default()));
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &cv,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &dv,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            look.draw_live(&sys, &mut pass);
+        }
+        let row = N * 4;
+        let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * N), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &color, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+            color.size(),
+        );
+        queue.submit([enc.finish()]);
+        buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        buf.slice(..).get_mapped_range().expect("mapped")[((N / 2 * N + N / 2) * 4) as usize]
+    };
+    assert!(centre(DepthOrder::Normal, &normal, 1.0) > 40, "normal depth draws as before");
+    assert!(centre(DepthOrder::Reversed, &reversed, 0.0) > 40, "reversed depth draws");
+    assert_eq!(centre(DepthOrder::Reversed, &reversed, 1.0), 0, "something nearer hides it");
+    assert_eq!(centre(DepthOrder::Normal, &reversed, 0.0), 0, "a normal-depth pipeline sees nothing in a reversed pass (the old mismatch)");
+}

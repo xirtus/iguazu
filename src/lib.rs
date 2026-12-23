@@ -745,13 +745,47 @@ impl fmt::Debug for IguazuRenderer {
     }
 }
 
+/// Which way the depth buffer of the pass the particles are drawn into runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DepthOrder {
+    /// The nearest depth is 0 and the farthest 1 (wgpu's default).
+    #[default]
+    Normal,
+    /// The nearest depth is 1 and the farthest 0 (reversed depth, as Fernbank and Flora use).
+    /// The camera's `view_proj` must be a reversed projection too.
+    Reversed,
+}
+
+impl DepthOrder {
+    fn nearer(self) -> wgpu::CompareFunction {
+        match self {
+            Self::Normal => wgpu::CompareFunction::Less,
+            Self::Reversed => wgpu::CompareFunction::Greater,
+        }
+    }
+}
+
 impl IguazuRenderer {
+    /// A renderer for a pass with normal depth ([`DepthOrder::Normal`]).
     pub fn new(
         device: &wgpu::Device,
         system: &IguazuSystem,
         look: Look,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
+    ) -> Result<Self, IguazuError> {
+        Self::with_depth(device, system, look, color_format, depth_format, DepthOrder::Normal)
+    }
+
+    /// A renderer for a pass whose depth runs `order`, so the particles can be drawn into
+    /// another renderer's own colour and depth targets.
+    pub fn with_depth(
+        device: &wgpu::Device,
+        system: &IguazuSystem,
+        look: Look,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+        order: DepthOrder,
     ) -> Result<Self, IguazuError> {
         let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -829,7 +863,7 @@ impl IguazuRenderer {
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: depth_format,
                         depth_write_enabled: Some(write),
-                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        depth_compare: Some(order.nearer()),
                         stencil: wgpu::StencilState::default(),
                         bias: wgpu::DepthBiasState::default(),
                     }),
