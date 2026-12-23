@@ -56,7 +56,7 @@ mod sun;
 pub use camera::Camera;
 pub use cargo::Cargo;
 pub use cpu::{curl_noise, step_cpu, CpuStep};
-pub use sun::{SunCaster, SunMap};
+pub use sun::{SceneDepth, SunCaster, SunMap};
 
 const STEP_WGSL: &str = include_str!("../shaders/step.wgsl");
 const DRAW_WGSL: &str = include_str!("../shaders/draw.wgsl");
@@ -218,6 +218,8 @@ struct GpuView {
     eye: [f32; 4],
     sun_vp: [[f32; 4]; 4],
     sun_map: [f32; 4],
+    /// x = 1 with a scene depth, y and z turn it into distance (`z / (d + y)`), w = fade (m).
+    soft: [f32; 4],
 }
 
 /// Why something could not be built.
@@ -733,6 +735,8 @@ pub struct IguazuRenderer {
     view: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     sun_vp: Option<[[f32; 4]; 4]>,
+    sun_depth: Option<wgpu::TextureView>,
+    scene: Option<(wgpu::TextureView, [f32; 3])>,
     bind: wgpu::BindGroup,
     live: wgpu::RenderPipeline,
     rested: wgpu::RenderPipeline,
@@ -811,6 +815,16 @@ impl IguazuRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let view = device.create_buffer(&wgpu::BufferDescriptor {
@@ -819,7 +833,7 @@ impl IguazuRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind = sun::bind(device, &layout, &view, system, None);
+        let bind = sun::bind(device, &layout, &view, system, None, None);
         let (live, rested, shadow) = checked(device, "iguazu draw shader", || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("iguazu_draw"),
@@ -884,7 +898,7 @@ impl IguazuRenderer {
                 make("vs_shadow", "fs_shadow", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false),
             )
         })?;
-        Ok(Self { view, layout, sun_vp: None, bind, live, rested, shadow })
+        Ok(Self { view, layout, sun_vp: None, sun_depth: None, scene: None, bind, live, rested, shadow })
     }
 
     /// Lets the sun's shadow map shade the particles from the next [`Self::prepare`] on, or stops
@@ -892,7 +906,16 @@ impl IguazuRenderer {
     /// for the looks `Lit` and `Spray`.
     pub fn set_sun_map(&mut self, device: &wgpu::Device, system: &IguazuSystem, map: Option<SunMap<'_>>) {
         self.sun_vp = map.map(|m| m.view_proj);
-        self.bind = sun::bind(device, &self.layout, &self.view, system, map.map(|m| m.depth));
+        self.sun_depth = map.map(|m| m.depth.clone());
+        self.bind = sun::bind(device, &self.layout, &self.view, system, self.sun_depth.as_ref(), self.scene.as_ref().map(|s| &s.0));
+    }
+
+    /// Lets soft looks (`Glow`, `Spray`, `Dust`) fade out where they meet the scene, instead of
+    /// showing a hard line where a quad cuts into a wall or the water, from the next
+    /// [`Self::prepare`] on; `None` stops it. Draw them in a pass that only reads that depth.
+    pub fn set_scene_depth(&mut self, device: &wgpu::Device, system: &IguazuSystem, scene: Option<SceneDepth<'_>>) {
+        self.scene = scene.map(|s| (s.depth.clone(), [s.linear[0], s.linear[1], s.soften.max(1e-3)]));
+        self.bind = sun::bind(device, &self.layout, &self.view, system, self.sun_depth.as_ref(), self.scene.as_ref().map(|s| &s.0));
     }
 
     /// Writes this frame's camera and light. Call before the render pass.
@@ -908,6 +931,7 @@ impl IguazuRenderer {
             eye: [camera.eye[0], camera.eye[1], camera.eye[2], s.rainbow.max(0.0)],
             sun_vp: self.sun_vp.unwrap_or_default(),
             sun_map: [f32::from(u8::from(self.sun_vp.is_some())), 0.0, 0.0, 0.0],
+            soft: self.scene.as_ref().map_or([0.0; 4], |(_, l)| [1.0, l[0], l[1], l[2]]),
         };
         queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&v));
     }

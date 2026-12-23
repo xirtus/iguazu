@@ -80,6 +80,10 @@ look.prepare(&queue, &camera, &DrawSettings { stretch: 0.03, rainbow: 1.0, ..Def
 look.draw_live(&water, &mut pass);
 ```
 
+Spray and mist that fade where they meet the scene instead of cutting off in a hard line:
+`renderer.set_scene_depth(&device, &water, Some(SceneDepth { depth: &depth_view, linear: [a, b], soften: 1.2 }))`,
+where distance = `b / (depth + a)`. Attach that depth read only while drawing.
+
 Drawing into another renderer's pass that uses reversed depth (nearest = 1, as many engines do):
 `IguazuRenderer::with_depth(&device, &water, Look::Spray, color_format, depth_format, DepthOrder::Reversed)`,
 with a reversed projection in the camera's `view_proj`. Keep in mind that every `queue.write_buffer`

@@ -13,6 +13,20 @@ pub struct SunMap<'a> {
     pub view_proj: [[f32; 4]; 4],
 }
 
+/// The depth of the scene the particles are drawn into, for
+/// [`crate::IguazuRenderer::set_scene_depth`].
+#[derive(Clone, Copy, Debug)]
+pub struct SceneDepth<'a> {
+    /// The pass's depth texture, usable as a texture binding, the same size as the colour target.
+    pub depth: &'a wgpu::TextureView,
+    /// `[a, b]` with distance along the view = `b / (d + a)` for a depth value `d`: the
+    /// projection's `[2][2]` and `[3][2]` (column, row). Works for normal and reversed depth,
+    /// finite or infinite.
+    pub linear: [f32; 2],
+    /// Over how many metres in front of the scene a particle fades out.
+    pub soften: f32,
+}
+
 /// Everything the draw shader reads. Without a map it gets one lit texel.
 pub(crate) fn bind(
     device: &wgpu::Device,
@@ -20,6 +34,7 @@ pub(crate) fn bind(
     view: &wgpu::Buffer,
     system: &IguazuSystem,
     depth: Option<&wgpu::TextureView>,
+    scene: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
     let none = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("iguazu_no_sun_map"),
@@ -49,6 +64,7 @@ pub(crate) fn bind(
             wgpu::BindGroupEntry { binding: 3, resource: system.rested.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(depth.unwrap_or(&none)) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&compare) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(scene.unwrap_or(&none)) },
         ],
     })
 }
