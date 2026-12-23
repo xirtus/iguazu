@@ -80,6 +80,12 @@ look.prepare(&queue, &camera, &DrawSettings { stretch: 0.03, rainbow: 1.0, ..Def
 look.draw_live(&water, &mut pass);
 ```
 
+Drawing into another renderer's pass that uses reversed depth (nearest = 1, as many engines do):
+`IguazuRenderer::with_depth(&device, &water, Look::Spray, color_format, depth_format, DepthOrder::Reversed)`,
+with a reversed projection in the camera's `view_proj`. Keep in mind that every `queue.write_buffer`
+(including `emit`) lands before everything recorded in the submit it goes with: to warm a system
+up over many steps, submit each step on its own.
+
 ## How it works
 
 ```mermaid
