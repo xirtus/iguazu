@@ -33,6 +33,7 @@ Iguazu runs the whole life of a particle on the GPU. You give it a push and a gr
 | **Loses nothing** | `Cargo` remembers what each particle stands for and hands it back once, when it lands |
 | **Casts shadows** | Flying and landed particles darken the ground below them, and trees and rocks shade them |
 | **Five looks** | `Lit` for crumbs and gravel, `Glow` for sparks and embers, `Spray` for sunlit water, `Dust` for soft puffs that grow and fade, `Flame` for tongues of fire that tear and cool |
+| **Small grains** | `Grist` draws up to a thousand fine grains in place of each clump of a coarse sand, soil or snow simulation, and they stay put from frame to frame |
 | **Real rainbow** | Main bow, faint second bow and the brighter sky inside, placed by the sun |
 | **Lean** | One compute pass per step, 48 bytes per particle, no mesh or texture files |
 
