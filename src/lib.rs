@@ -20,6 +20,8 @@
 //!   rainbow. Moving particles can stretch along their path as motion blur.
 //! * **Shadows.** [`SunCaster`] draws the particles into a sun shadow map of yours, and
 //!   [`IguazuRenderer::set_sun_map`] lets the particles be shaded by it.
+//! * **Small grains.** [`Grist`] draws up to a thousand fine grains in place of each clump of a
+//!   coarse simulation (sand, soil, snow), on the GPU, for your own shader.
 //! * **CPU reference.** [`step_cpu`] runs the same step on the CPU for tests and tools.
 //!
 //! Particle layout: 48 bytes ([`Particle`]), 100,000 particles = 4.8 MB.
@@ -52,10 +54,12 @@ use wgpu::util::DeviceExt;
 mod camera;
 mod cargo;
 mod cpu;
+mod grist;
 mod sun;
 pub use camera::Camera;
 pub use cargo::Cargo;
 pub use cpu::{curl_noise, step_cpu, CpuStep};
+pub use grist::{Clump, CLUMP_STRIDE, Grist, GristConfig, GristEye, GRIST_ATTRIBUTES, GRIST_STRIDE, GRIST_WGSL};
 pub use sun::{SceneDepth, SunCaster, SunMap};
 
 const STEP_WGSL: &str = include_str!("../shaders/step.wgsl");

@@ -391,3 +391,112 @@ fn particles_draw_into_a_pass_with_reversed_depth() {
     assert_eq!(centre(DepthOrder::Reversed, &reversed, 1.0), 0, "something nearer hides it");
     assert_eq!(centre(DepthOrder::Normal, &reversed, 0.0), 0, "a normal-depth pipeline sees nothing in a reversed pass (the old mismatch)");
 }
+
+// ---- small grains ----
+
+/// A block of clumps `n` on a side, a little out of line.
+fn heap(n: i32, spacing: f32) -> Vec<Clump> {
+    let mut out = Vec::new();
+    for k in 0..n * n * n {
+        let p = [k % n, (k / n) % n, k / (n * n)];
+        let off = |a: i32| 0.25 * ((k * a) as f32 * 0.618_034).fract() - 0.125;
+        out.push(Clump {
+            at: [0, 1, 2].map(|i| (p[i] as f32 - (n - 1) as f32 * 0.5 + off(7 + i as i32 * 4)) * spacing),
+            spacing,
+            velocity: [0.0, -0.1, 0.02],
+            wet: 0.5,
+            seed: 1000 + k as u32,
+            spread: 1.0,
+            ..Clump::default()
+        });
+    }
+    out
+}
+
+/// Straight down on the origin from 1 m, `half` metres to each side.
+fn above(half: f32, pixels: f32) -> GristEye {
+    let k = 1.0 / half;
+    // x right, z down the picture, w = depth below the eye
+    GristEye { view_proj: [[k, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, -1.0], [0.0, -k, 0.0, 0.0], [0.0, 0.0, 0.1, 1.0]], at: [0.0, 1.0, 0.0], pixels }
+}
+
+type Ground = Vec<([f32; 4], [u32; 4])>;
+fn ground_up(dev: &wgpu::Device, queue: &wgpu::Queue, room: u32, clumps: &[Clump], eye: &GristEye, cfg: &GristConfig) -> Ground {
+    let mut g = Grist::new(dev, 8192, room).expect("grist");
+    assert_eq!(g.put(queue, clumps), clumps.len());
+    let mut enc = dev.create_command_encoder(&Default::default());
+    g.grind(queue, &mut enc, eye, cfg);
+    queue.submit([enc.finish()]);
+    let mut v = g.read(dev, queue);
+    v.retain(|a| a.0[3] > 0.0); // the empty end of a chunk
+    v.sort_by(|a, b| a.0.map(f32::to_bits).cmp(&b.0.map(f32::to_bits)));
+    v
+}
+
+#[test]
+fn small_grains_fill_the_outside_of_a_heap_and_leave_the_inside_whole() {
+    let Some((dev, queue)) = gpu() else { return };
+    let (heap, cfg) = (heap(12, 0.01), GristConfig { grain: 0.0005, pixels: 0.0, ..Default::default() });
+    let g = ground_up(&dev, &queue, 1 << 20, &heap, &above(0.5, 4000.0), &cfg);
+    let deep = |p: &[f32; 4]| p[..3].iter().all(|x| x.abs() < 0.035);
+    let small = |p: &&([f32; 4], [u32; 4])| p.0[3] < 0.001;
+    let (inside, all) = (g.iter().filter(small).filter(|g| deep(&g.0)).count(), g.iter().filter(small).count());
+    assert!(all > 100_000, "{all} small grains");
+    // the core is a fifth of the heap's room
+    assert!(inside * 50 < all, "{inside} of {all} small grains lie where nobody sees them");
+    for (p, _) in &g {
+        assert!(p[..3].iter().all(|x| x.abs() < 0.06 + 0.008), "a grain at {p:?} left the heap");
+    }
+}
+
+#[test]
+fn small_grains_stay_put_when_the_clumps_change_places_in_the_list() {
+    let Some((dev, queue)) = gpu() else { return };
+    let (mut heap, eye, cfg) = (heap(6, 0.01), above(0.5, 4000.0), GristConfig::default());
+    let a = ground_up(&dev, &queue, 1 << 20, &heap, &eye, &cfg);
+    heap.reverse();
+    let b = ground_up(&dev, &queue, 1 << 20, &heap, &eye, &cfg);
+    assert_eq!(a.len(), b.len());
+    // sums run in another order, so the last bits differ: compare by cells of a tenth of a grain
+    let far = a.iter().zip(&b).map(|(a, b)| (a.0[0] - b.0[0]).abs()).fold(0.0, f32::max);
+    assert!(far < 2e-6, "a grain moved by {far} m");
+}
+
+#[test]
+fn small_grains_get_fewer_and_larger_far_away_and_when_room_runs_out() {
+    let Some((dev, queue)) = gpu() else { return };
+    let heap = heap(8, 0.01);
+    let cover = |g: &Ground| g.iter().filter(|g| g.0[3] < 0.0024).map(|g| f64::from(g.0[3]).powi(2)).sum::<f64>();
+    let cfg = GristConfig::default();
+    let near = ground_up(&dev, &queue, 1 << 20, &heap, &above(0.5, 4000.0), &cfg);
+    let far = ground_up(&dev, &queue, 1 << 20, &heap, &above(0.5, 500.0), &cfg);
+    let tight = ground_up(&dev, &queue, 1 << 15, &heap, &above(0.5, 4000.0), &cfg);
+    assert!(far.len() * 3 < near.len(), "{} far, {} near", far.len(), near.len());
+    assert!(tight.len() <= 1 << 15 && tight.len() > 1 << 13, "{} where 32768 fit", tight.len());
+    for (name, g) in [("far", &far), ("tight", &tight)] {
+        let k = cover(g) / cover(&near);
+        assert!((0.75..1.25).contains(&k), "{name}: the grains cover {k} of what they did");
+    }
+}
+
+#[test]
+fn small_grains_of_a_fast_stream_draw_out_along_their_way() {
+    let Some((dev, queue)) = gpu() else { return };
+    let tall = |speed: f32| {
+        let one = Clump { spacing: 0.01, velocity: [0.0, -speed, 0.0], seed: 3, spread: 1.0, ..Clump::default() };
+        let g = ground_up(&dev, &queue, 1 << 16, &[one], &above(0.5, 4000.0), &GristConfig::default());
+        [1, 0].map(|k| g.iter().map(|g| g.0[k].abs()).fold(0.0, f32::max))
+    };
+    let (slow, fast) = (tall(0.0), tall(3.0));
+    assert!(fast[0] > slow[0] * 2.0, "{} m tall at 3 m/s, {} m at rest", fast[0], slow[0]);
+    assert!((fast[1] - slow[1]).abs() < 1e-6, "it only grows along its way");
+}
+
+#[test]
+fn small_grains_out_of_the_picture_are_not_made() {
+    let Some((dev, queue)) = gpu() else { return };
+    let mut heap = heap(6, 0.01);
+    heap.iter_mut().for_each(|c| c.at[0] += 3.0);
+    assert!(ground_up(&dev, &queue, 1 << 20, &heap, &above(0.5, 4000.0), &GristConfig::default()).is_empty());
+    assert!(ground_up(&dev, &queue, 1 << 20, &[], &above(0.5, 4000.0), &GristConfig::default()).is_empty());
+}
