@@ -125,6 +125,27 @@ Iguazu is the particle system of [Foreplay](https://github.com/xirtus/foreplay),
 
 It is named after the [Iguazu Falls](https://en.wikipedia.org/wiki/Iguazu_Falls) between Argentina and Brazil.
 
+## The whole stack
+
+Each of these does one thing well. They were made to work together, and they meet in Foreplay.
+
+| | What it makes | |
+| --- | --- | --- |
+| **[Foreplay](https://github.com/xirtus/Foreplay)** | The game engine where all of these meet | **Start here** for a whole game |
+| **[Genny](https://github.com/xirtus/genny)** | People, from bones to skin | The people in your world |
+| **[Fauna](https://github.com/xirtus/fauna)** | Animals, from bones to fur and feathers | The animals around them |
+| **[Flora](https://github.com/xirtus/flora)** | Trees, plants and forests | Where both can hide |
+| **[Instinct](https://github.com/xirtus/instinct)** | How bodies move: walking, swimming, flying, faces | Moves people and animals |
+| **[Eris](https://github.com/xirtus/eris)** | What people and animals want, and what they decide to do | Makes a lion hunt |
+| **[Matsynth](https://github.com/xirtus/Matsynth)** | Materials grown from math, no photo textures | Bark, soil, rock |
+| **[Tessera](https://github.com/xirtus/Tessera)** | A million small things, each at the detail you can see | Moss, leaves, stones |
+| **[Iguazu](https://github.com/xirtus/iguazu)** | Particles that touch the world and stay where they land | You are here |
+| **[Neptune](https://github.com/xirtus/neptune)** | Water: oceans, rivers and waterfalls | Something to swim in |
+| **[RockForge](https://github.com/xirtus/rockforge)** | Rocks that split, weather and crack | Something to climb |
+| **[Miss Daisy](https://github.com/xirtus/missdaisy)** | Cars, suspension and driving | Something to drive |
+
+If you want particles, you are in the right place. If you want the car that throws up the dust and the whale that throws up the spray, start with [Foreplay](https://github.com/xirtus/Foreplay).
+
 ## Licence
 
 [MPL-2.0](LICENSE). Use it in any project, open or closed. If you change Iguazu's own files, share those changes.
